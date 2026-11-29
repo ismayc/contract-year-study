@@ -74,8 +74,9 @@ timestamp. The checks in the chart below were also planned in advance.
 
 Two checks added after an outside review are harder on role players.
 Leaving rookie-scale seasons out of both groups shrinks the role-player
-bump to a size this data cannot tell apart from zero, while stars fall below
-zero. Adding back seasons that ended in an offseason cut, with the deal
+bump to a size this data cannot tell apart from zero, while stars fall just
+below zero, a borderline result that a stricter 99% interval does not
+support. Adding back seasons that ended in an offseason cut, with the deal
 still running, raises every tier. Both are in the README with their
 intervals.
 

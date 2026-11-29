@@ -63,6 +63,19 @@ def reading(r: dict) -> str:
     return "not distinguishable from zero in this data"
 
 
+def reading_99(r: dict) -> str:
+    """reading(), flagged borderline when the 99% interval crosses zero.
+
+    Added after an outside recheck: the veteran-only star bound sits near
+    zero, so its sign at 95% depends on the bootstrap seed.
+    """
+    base = reading(r)
+    if (base != reading({"ci_lo": 0, "ci_hi": 0}) and r.get("ci_lo_99") is not None
+            and r["ci_lo_99"] <= 0 <= r["ci_hi_99"]):
+        return f"{base} at 95% but not at 99% ({ci99(r)}), so borderline"
+    return base
+
+
 def pct(x: float) -> str:
     return f"{100 * x:.0f}%"
 
@@ -124,8 +137,8 @@ def build() -> dict[str, str]:
         + ("Most of that gap comes from comparing veterans with young players on rookie-scale deals: with"
            if role["ci_lo"] > 0 and vrole["ci_lo"] <= 0 else "With")
         + f" rookie-scale seasons left out of both groups (a check added after review), the role-player "
-        f"difference is {ci(vrole)}, {reading(vrole)}. Stars: {ci(star)}, {reading(star)}, within-player "
-        f"{fe(star)}; among veteran contracts {ci(vstar)}, {reading(vstar)}. Role players minus stars, from one bootstrap that resamples players: {ci(con)}. "
+        f"difference is {ci(vrole)}, {reading_99(vrole)}. Stars: {ci(star)}, {reading(star)}, within-player "
+        f"{fe(star)}; among veteran contracts {ci(vstar)}, {reading_99(vstar)}. Role players minus stars, from one bootstrap that resamples players: {ci(con)}. "
         f"Defining stars by All-NBA or All-Star honors instead gives {ci(hstar)}.\n")
 
     lines = ["", "| Tier | Contract-year seasons | Comparison seasons | Difference (95% interval) "
@@ -150,7 +163,8 @@ def build() -> dict[str, str]:
         f"For all tiers together it is {f2(allr['fe_coef'])} (SE {allr['fe_se']:.2f}), {fe_all}, while the "
         f"cross-player difference is {reading(allr)}."
         + (f" Among tiers whose cross-player interval excludes zero, the result for {' and '.join(comp)} "
-           f"sits closer to its placebo mean than to zero, so it mostly reflects who is in each group, "
+           f"sits within half its distance from zero of its placebo mean, so it mostly reflects who is in "
+           f"each group, "
            f"not the contract year." if comp else "") + "\n")
 
     lines = ["", "| Specification | Role players | Stars |", "|---|---|---|"]

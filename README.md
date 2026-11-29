@@ -14,7 +14,7 @@ none is typed by hand.
 ## Headline
 
 <!-- gen:headline -->
-**Role players do a little better in contract years in the primary comparison, but not among veteran contracts; stars show no boost.** Over 1999-00 to 2025-26, role players beat their expected Box Plus/Minus by +0.21 points per 100 possessions more in a contract year than in a guaranteed non-contract year (95% interval +0.06 to +0.36; within-player estimate +0.37 (SE 0.10)). Most of that gap comes from comparing veterans with young players on rookie-scale deals: with rookie-scale seasons left out of both groups (a check added after review), the role-player difference is +0.07 (−0.13 to +0.25), not distinguishable from zero in this data. Stars: −0.25 (−0.54 to +0.05), not distinguishable from zero in this data, within-player −0.34 (SE 0.19); among veteran contracts −0.30 (−0.58 to −0.02), below zero. Role players minus stars, from one bootstrap that resamples players: +0.46 (+0.11 to +0.79). Defining stars by All-NBA or All-Star honors instead gives −0.39 (−0.71 to −0.08).
+**Role players do a little better in contract years in the primary comparison, but not among veteran contracts; stars show no boost.** Over 1999-00 to 2025-26, role players beat their expected Box Plus/Minus by +0.21 points per 100 possessions more in a contract year than in a guaranteed non-contract year (95% interval +0.06 to +0.36; within-player estimate +0.37 (SE 0.10)). Most of that gap comes from comparing veterans with young players on rookie-scale deals: with rookie-scale seasons left out of both groups (a check added after review), the role-player difference is +0.07 (−0.13 to +0.25), not distinguishable from zero in this data. Stars: −0.25 (−0.54 to +0.05), not distinguishable from zero in this data, within-player −0.34 (SE 0.19); among veteran contracts −0.30 (−0.58 to −0.02), below zero at 95% but not at 99% (−0.64 to +0.07), so borderline. Role players minus stars, from one bootstrap that resamples players: +0.46 (+0.11 to +0.79). Defining stars by All-NBA or All-Star honors instead gives −0.39 (−0.71 to −0.08).
 <!-- /gen:headline -->
 
 ## How it works
@@ -80,7 +80,7 @@ cross-player difference carries the published claim because it is the
 pre-specified headline estimator.
 
 <!-- gen:estimators -->
-The within-player estimate is higher than the cross-player difference for starters, role players, and fringe players. For all tiers together it is +0.16 (SE 0.06), positive, while the cross-player difference is not distinguishable from zero in this data. Among tiers whose cross-player interval excludes zero, the result for starters sits closer to its placebo mean than to zero, so it mostly reflects who is in each group, not the contract year.
+The within-player estimate is higher than the cross-player difference for starters, role players, and fringe players. For all tiers together it is +0.16 (SE 0.06), positive, while the cross-player difference is not distinguishable from zero in this data. Among tiers whose cross-player interval excludes zero, the result for starters sits within half its distance from zero of its placebo mean, so it mostly reflects who is in each group, not the contract year.
 <!-- /gen:estimators -->
 
 ## Does it hold up?
