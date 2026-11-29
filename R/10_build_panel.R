@@ -7,10 +7,15 @@
 # consecutive pairs whose later season is not a contract year; tiers from the
 # within-season percentile of VORP summed over t-1 and t-2.
 #
-# Writes output/panel_r.csv, output/panel_scalars_r.csv, output/aging_curve_r.csv,
-# and data/panel_r.csv (full panel for R/11_contract_effect.R).
+# Reads only the R chain's own tables (data/r/, parsed from data/raw/ by
+# R/02 and labeled by R/07), never a table Python built.
 #
-# Run:  Rscript R/10_build_panel.R
+# Writes output/panel_r.csv, output/panel_scalars_r.csv, output/aging_curve_r.csv,
+# and data/r/panel.csv (full panel for R/11_contract_effect.R). With
+# --fixed-1000 (the pre-specified 1,000 regression minutes) it writes only
+# data/r/panel_fixed1000.csv, for the sensitivity run.
+#
+# Run:  Rscript R/10_build_panel.R [--fixed-1000]
 
 suppressPackageStartupMessages({
   library(readr)
@@ -26,12 +31,13 @@ source(file.path(ROOT, "R", "functions.R"))
 FIXED_1000 <- "--fixed-1000" %in% commandArgs(trailingOnly = TRUE)
 W <- c(1.0, 0.8, 0.6)
 
-seasons <- read_csv(file.path(ROOT, "data", "bbref_player_seasons.csv"), show_col_types = FALSE,
+D <- file.path(ROOT, "data", "r")
+seasons <- read_csv(file.path(D, "bbref_player_seasons.csv"), show_col_types = FALSE,
                     guess_max = 100000) |>
   select(bbref_id, season, age, mp, bpm, vorp, all_star, all_nba)
-labels <- read_csv(file.path(ROOT, "data", "contract_labels.csv"), show_col_types = FALSE,
+labels <- read_csv(file.path(D, "contract_labels.csv"), show_col_types = FALSE,
                    guess_max = 100000) |>
-  select(bbref_id, season, cy_strict, cy_broad)
+  select(bbref_id, season, cy_strict, cy_broad, nc_strict, confidence, rookie_deal, cut_offseason, terminated)
 
 b <- seasons |>
   left_join(labels, by = c("bbref_id", "season")) |>
@@ -80,10 +86,15 @@ b <- b |>
   ungroup() |>
   mutate(tier = tier_of(vorp_pct))
 
+if (FIXED_1000) {
+  # Sensitivity panel only: the reconciled panel outputs stay on the fitted run.
+  write_csv(b, file.path(D, "panel_fixed1000.csv"), na = "")
+  quit(status = 0)
+}
 out <- file.path(ROOT, "output")
 write_csv(curve, file.path(out, "aging_curve_r.csv"))
 write_csv(b |> select(bbref_id, season, exp_bpm_raw, age_adj, exp_bpm, resid_bpm, vorp_pct, tier, honors_star) |>
             arrange(bbref_id, season), file.path(out, "panel_r.csv"), na = "")
 write_csv(tibble(quantity = c("regression_minutes", "fit_rows"), value = c(regress_min, nrow(fit_rows))),
           file.path(out, "panel_scalars_r.csv"))
-write_csv(b, file.path(ROOT, "data", "panel_r.csv"), na = "")
+write_csv(b, file.path(D, "panel.csv"), na = "")

@@ -1,8 +1,11 @@
 # Contract-year study: design notes
 
-Started September 29, 2026. Status: **design, no data harvested yet.** Nothing
-here is a finding about players. Every claim about a source was checked by
-loading it on September 29, 2026, unless marked UNVERIFIED.
+Started September 29, 2026. Status: **analysis built and published; this
+file is the plan and the record of changes to it** (the original status line
+said "design, no data harvested yet"). Nothing here is a finding about
+players. Every claim about a source was checked by loading it on September
+29, 2026, unless marked UNVERIFIED. See "Record of order and deviations" at
+the end for what changed after the plan and what was not run.
 
 ## Decisions (Chester, September 29, 2026)
 
@@ -13,7 +16,8 @@ loading it on September 29, 2026, unless marked UNVERIFIED.
    separate panels carrying their measured label accuracy; pre-1976 only as a
    no-incentive baseline.
 3. **Definition:** strict primary (no next deal secured, options excluded),
-   broad "final season of any contract" as the sensitivity check.
+   broad "final season of any contract" as the sensitivity check. Options
+   could not be excluded in the end; see the deviations below.
 4. **Tiers:** prior-two-season value percentile (star, starter, role,
    fringe) as primary; All-NBA or All-Star in the prior two seasons as the
    robustness definition of "star."
@@ -153,10 +157,12 @@ Pitfalls the design must handle, from that literature:
 5. Metric choice can flip the conclusion (Berri and Krautmann).
 6. No paper corrects for testing many box-score stats.
 
-## Pre-specified analysis (fixed September 29, 2026, before any outcome comparison)
+## Pre-specified analysis (fixed September 29, 2026, before any contract-year comparison)
 
-Written down before any contract-year performance comparison was run, so
-the primary metric, tiers, and model cannot drift toward a result.
+Written down, by the author's record, before any contract-year performance
+comparison was run, so the primary metric, tiers, and model could not drift
+toward a result. Git cannot confirm the order: the first commit adds this
+plan together with the code and the results.
 
 - **Primary outcome:** Box Plus/Minus (BPM, points per 100 possessions
   above average), available from 1973-74, minus its pre-season expectation.
@@ -191,7 +197,7 @@ the primary metric, tiers, and model cannot drift toward a result.
   validated label accuracy beside them; an era without validation is
   labeled exploratory.
 
-### Amendment 1 (September 29, 2026, still before any outcome comparison)
+### Amendment 1 (September 29, 2026, before any contract-year comparison)
 
 The pre-specified expectation (1,000 regression minutes) was miscalibrated by
 tier on the pooled data: minutes-weighted mean residual +0.51 BPM for stars,
@@ -202,12 +208,15 @@ prior level inside a tier, that bias could leak into the estimate.
 Change: the regression minutes are now fit, by minutes-weighted least
 squares on a 0 to 5,000 grid, on non-contract seasons only (neither
 definition) with at least 250 minutes. The fit chose 500 on the partial
-harvest; tier residuals moved to -0.13 to +0.26. The 1,000-minute version
+harvest; tier residuals moved to -0.13 to +0.26. These tier residuals are
+the outcome measure itself, pooled over every label, so this amendment was
+made after looking at outcomes by tier, though not at any contract-year
+contrast. The 1,000-minute version
 stays available (`10_build_panel.py --fixed-1000`) and will be reported as
 a sensitivity check. No contract-year comparison had been computed when this
 change was made.
 
-### Amendment 2 (September 29, 2026, still before any outcome comparison)
+### Amendment 2 (September 29, 2026, before any contract-year comparison)
 
 Full-data validation (2000-2026) showed that seasons labeled "continues"
 were right 96% (Bender 2017-18, 84 seasons) and 97% (gold set, 78 seasons)
@@ -247,3 +256,31 @@ computed when this change was made.
 - **Family standards:** dual Python (polars) and R implementations with a
   reconcile gate, findings generator with no hand-typed numbers, family page
   through `report_builder.py`.
+
+## Record of order and deviations (added November 28, 2026, after an outside review)
+
+- **Order.** The plan and both amendments are dated September 29, 2026, and
+  the author's record is that they came before any contract-year
+  comparison. That is a statement, not something the repository can prove:
+  the first commit adds the plan, the code, and the outputs at once, and
+  the file times do not settle it. Future studies commit the plan alone
+  before the comparison is run.
+- **Options not excluded.** Decision 3 and the primary definition exclude
+  option seasons. Options cannot be observed before Patricia Bender's
+  2017-18 snapshot, so the labeler does not exclude them. The README reports
+  how many 2017-18 contract-year and comparison seasons sit on a contract
+  with an option.
+- **Comparison group uses the season after.** A season counts as a
+  guaranteed non-contract year only when nothing ended the deal after it,
+  and a season that ended in an offseason cut with the deal still running
+  is in neither group. The README reports a check that adds those seasons to
+  the comparison group.
+- **Not run.** The sharp star test (Rose Rule and supermax eligibility
+  windows) and the salary-tier sensitivity check in "Proposed analysis" were
+  not built. They remain open work, not dropped for their results.
+- **Added after the review, not pre-specified.** A veteran-contracts-only
+  check (rookie-scale seasons left out of both groups), the comparison-group
+  check above, a role-minus-star contrast from one joint player bootstrap,
+  and 99% (Bonferroni, five tier groups) bootstrap intervals. The R
+  implementation was also rebuilt to start from the raw pages rather than
+  from tables Python had parsed.

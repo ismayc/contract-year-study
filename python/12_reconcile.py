@@ -3,7 +3,20 @@
 Two independent implementations disagree wherever a definition was
 ambiguous; that disagreement is the signal worth catching.
 
+The R chain starts from the same raw inputs as Python (data/raw/ and the
+hand-built data/manual/ files) and never reads a table Python built: it
+parses the pages, labels contracts, validates the labels, and runs the
+source gate on its own (R/02 to R/09), then builds the panel and estimates
+(R/10, R/11).
+
 Compared (row sets must match exactly in every table):
+  parsed tables  data/ against data/r/ (local, gitignored: Basketball-
+               Reference seasons, salaries, events, draft, current contracts,
+               Wikipedia signings, Bender, both label sets): every cell
+               equal, numbers within 1e-9; skipped with a note on a fresh
+               clone that has no harvest
+  source gate  source_reconcile_by_season, source_mismatches     equal
+  labels       label_validation, option_share                    <= 1e-9
   panel        exp_bpm_raw, age_adj, exp_bpm, resid_bpm, vorp_pct   |diff| <= 1e-9
                tier, honors_star                                    equal
   scalars      regression minutes, fit rows                         equal
@@ -12,7 +25,10 @@ Compared (row sets must match exactly in every table):
                n_next_250 (equal); share_played_next, resid_next (<= 1e-9);
                fe_coef, fe_se (<= 1e-6: different linear-algebra paths)
   bootstrap    the two languages use different RNGs, so interval endpoints
-               must agree within 15% of the Python interval's width
+               (95% and the Bonferroni 99%) must agree within 15% of the
+               Python interval's width
+  extra runs   the fixed-1,000-minute sensitivity, the post-hoc review checks,
+               and the role-minus-star contrast, same rules
   placebo      placebo_sd within 25% relative; placebo means within half a
                placebo sd of each other
   p_holm       depends on the bootstrap; reported, not gated
@@ -41,7 +57,9 @@ failures: list[str] = []
 
 
 def load(name: str) -> tuple[pl.DataFrame, pl.DataFrame]:
-    return (pl.read_csv(OUT / f"{name}_python.csv", infer_schema_length=None),
+    # The source gate and label tables keep their original Python names.
+    py = OUT / f"{name}_python.csv"
+    return (pl.read_csv(py if py.exists() else OUT / f"{name}.csv", infer_schema_length=None),
             pl.read_csv(OUT / f"{name}_r.csv", infer_schema_length=None))
 
 
@@ -83,17 +101,83 @@ def equal(j: pl.DataFrame, name: str, cols: list[str]) -> None:
             failures.append(f"{name}.{c}: {bad} mismatched rows")
 
 
-def bootstrap(j: pl.DataFrame, name: str) -> None:
-    width = pl.col("ci_hi") - pl.col("ci_lo")
-    worst = j.select(pl.max_horizontal((pl.col("ci_lo") - pl.col("ci_lo_r")).abs() / width,
-                                       (pl.col("ci_hi") - pl.col("ci_hi_r")).abs() / width).max()).item()
-    ok = worst is not None and worst <= BOOT_FRAC
-    print(f"  {name:22s} {'bootstrap CI':18s} worst endpoint gap {worst:.3f} of width  {'ok' if ok else 'FAIL'}")
-    if not ok:
-        failures.append(f"{name}: bootstrap endpoints differ by {worst:.3f} of width")
+def bootstrap(j: pl.DataFrame, name: str, gate_99: bool = True) -> None:
+    # Secondary outcomes are read through Holm-corrected p-values, never
+    # their 99% columns, and their 0.5% tails in the small early-era cells
+    # rest on about ten draws, so there the 99% gap is reported, not gated.
+    for lo, hi in (("ci_lo", "ci_hi"), ("ci_lo_99", "ci_hi_99")):
+        if lo not in j.columns:
+            continue
+        width = pl.col(hi) - pl.col(lo)
+        worst = j.select(pl.max_horizontal((pl.col(lo) - pl.col(f"{lo}_r")).abs() / width,
+                                           (pl.col(hi) - pl.col(f"{hi}_r")).abs() / width).max()).item()
+        ok = worst is not None and worst <= BOOT_FRAC
+        label = "bootstrap CI" if lo == "ci_lo" else "bootstrap 99% CI"
+        info = lo != "ci_lo" and not gate_99
+        print(f"  {name:22s} {label:18s} worst endpoint gap {worst:.3f} of width  "
+              f"{'(info, not gated)' if info else 'ok' if ok else 'FAIL'}")
+        if not ok and not info:
+            failures.append(f"{name}: {label} endpoints differ by {worst:.3f} of width")
+
+
+DATA = ROOT / "data"
+PARSED = [("bbref_player_seasons", ["season", "bbref_id"]), ("nba_player_seasons", ["season", "nba_id", "nba_source"]),
+          ("player_salaries", ["bbref_id", "season", "row"]), ("player_draft", ["bbref_id"]),
+          ("contract_labels", ["bbref_id", "season"]), ("contract_labels_bbref", ["bbref_id", "season"])]
+ROWWISE = ["player_events", "player_contract_now", "wiki_signings", "bender_2017_18"]
+
+
+def same_cells(a: pl.DataFrame, b: pl.DataFrame, name: str) -> None:
+    """Row-aligned frames: every cell equal (numbers within TOL; blank and
+    null strings, and true/TRUE, count as equal)."""
+    bad = 0
+    if a.columns != b.columns or a.height != b.height:
+        failures.append(f"{name}: shapes differ (python {a.shape}, r {b.shape})")
+        print(f"  {name:22s} shapes differ  FAIL")
+        return
+    for c in a.columns:
+        x, y = a[c], b[c]
+        if x.dtype.is_numeric() and y.dtype.is_numeric():
+            d = (x.cast(pl.Float64) - y.cast(pl.Float64)).abs().fill_null(0)
+            bad += int(((d > TOL) | (x.is_null() != y.is_null())).sum())
+        else:
+            bad += int((x.cast(pl.String).fill_null("").str.to_lowercase()
+                        != y.cast(pl.String).fill_null("").str.to_lowercase()).sum())
+    print(f"  {name:22s} {a.height:>6} rows, mismatched cells {bad}  {'ok' if not bad else 'FAIL'}")
+    if bad:
+        failures.append(f"{name}: {bad} mismatched cells")
+
+
+def parsed_tables() -> None:
+    if not (DATA / "r" / "contract_labels.csv").exists() or not (DATA / "contract_labels.csv").exists():
+        print("  parsed tables: no local harvest (data/ or data/r/ missing); skipped")
+        return
+    for name, keys in PARSED:
+        a = pl.read_csv(DATA / f"{name}.csv", infer_schema_length=None).sort(keys)
+        b = pl.read_csv(DATA / "r" / f"{name}.csv", infer_schema_length=None).sort(keys)
+        same_cells(a, b.select(a.columns) if set(a.columns) == set(b.columns) else b, name)
+    for name in ROWWISE:
+        a = pl.read_csv(DATA / f"{name}.csv", infer_schema_length=None)
+        b = pl.read_csv(DATA / "r" / f"{name}.csv", infer_schema_length=None)
+        same_cells(a, b, name)
 
 
 def main() -> None:
+    print("parsed tables (R chain from data/raw/)")
+    parsed_tables()
+    print("source gate and labels")
+    j = joined("source_reconcile_by_season", ["season"])
+    close(j, "source_reconcile", ["bbref_rows", "matched", "exact", "close", "minutes_gap", "gross", "known_gap",
+                                  "mp_rel_diff_median", "match_rate_ex_gap", "match_rate_raw"], TOL)
+    j = joined("source_mismatches", ["season", "bbref_id", "kind"])
+    equal(j, "source_mismatches", ["games", "pts"])
+    j = joined("label_validation", ["labeler", "reference", "era", "truth"])
+    equal(j, "label_validation", ["n"])
+    close(j, "label_validation", ["labeled_final", "labeled_continues", "labeled_unknown"], TOL)
+    j = joined("option_share", ["group"])
+    equal(j, "option_share", ["n_seasons", "n_matched", "n_option"])
+    close(j, "option_share", ["share_option"], TOL)
+
     print("panel")
     j = joined("panel", ["bbref_id", "season"])
     close(j, "panel", ["exp_bpm_raw", "age_adj", "exp_bpm", "resid_bpm", "vorp_pct"], TOL)
@@ -113,7 +197,7 @@ def main() -> None:
         equal(j, name, ["n_cy", "n_nc", "players"])
         if "fe_coef" in j.columns:
             close(j, name, ["fe_coef", "fe_se"], TOL_MODEL)
-        bootstrap(j, name)
+        bootstrap(j, name, gate_99=name != "effect_secondary")
         if name == "effect_primary":
             rel = j.select(((pl.col("placebo_sd") - pl.col("placebo_sd_r")).abs()
                             / pl.max_horizontal(pl.col("placebo_sd"), pl.lit(1e-12))).max()).item()
@@ -128,6 +212,15 @@ def main() -> None:
         if name == "effect_secondary":
             d = j.select((pl.col("p_holm") - pl.col("p_holm_r")).abs().max()).item()
             print(f"  {name:22s} {'p_holm (info)':18s} max |diff| {d:.3f} (bootstrap-dependent, not gated)")
+    for name in ("effect_primary_fixed1000", "effect_sensitivity_fixed1000", "effect_posthoc"):
+        j = joined(name, ["spec", "era", "tier"])
+        close(j, name, ["diff", "mean_cy", "mean_nc", "fe_coef", "fe_se"], TOL_MODEL)
+        equal(j, name, ["n_cy", "n_nc", "players"])
+        bootstrap(j, name)
+    j = joined("effect_contrast", ["era", "contrast"])
+    close(j, "effect_contrast", ["diff"], TOL)
+    equal(j, "effect_contrast", ["players"])
+    bootstrap(j, "effect_contrast")
     j = joined("effect_post", ["era", "tier", "group"])
     close(j, "effect_post", ["share_played_next", "resid_next"], TOL)
     equal(j, "effect_post", ["n", "n_next_250"])

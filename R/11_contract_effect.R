@@ -14,8 +14,11 @@
 # The bootstrap and placebo use R's RNG, so they are reconciled against the
 # Python run by tolerance, not equality (python/12_reconcile.py).
 #
-# Writes output/effect_{primary,sensitivity,secondary,post}_r.csv
-# Run:  Rscript R/11_contract_effect.R   (after R/10_build_panel.R)
+# Reads only the R chain's own tables (data/r/), never a table Python built.
+# Writes output/effect_{primary,sensitivity,secondary,post,posthoc,contrast}_r.csv;
+# with --tag fixed1000 it reads data/r/panel_fixed1000.csv and writes
+# output/effect_{primary,sensitivity}_fixed1000_r.csv.
+# Run:  Rscript R/11_contract_effect.R [--tag fixed1000]   (after R/10_build_panel.R)
 
 suppressPackageStartupMessages({
   library(readr)
@@ -36,17 +39,21 @@ ERAS <- tibble(era = c("1974-1976", "1977-1988", "1989-1999", "2000-2026"),
                lo = c(1974, 1977, 1989, 2000), hi = c(1976, 1988, 1999, 2026))
 TIERS <- c("star", "starter", "role", "fringe", "all")
 SECONDARY <- c("mpg", "games", "ts_pct", "usg_pct", "ws_per_48", "per")
+D <- file.path(ROOT, "data", "r")
+args <- commandArgs(trailingOnly = TRUE)
+TAG <- if ("--tag" %in% args) args[which(args == "--tag") + 1] else "main"
+suffix <- if (TAG == "main") "_r.csv" else sprintf("_%s_r.csv", TAG)
 
-panel <- read_csv(file.path(ROOT, "data", "panel_r.csv"), show_col_types = FALSE, guess_max = 100000) |>
+panel <- read_csv(file.path(D, if (TAG == "main") "panel.csv" else sprintf("panel_%s.csv", TAG)), show_col_types = FALSE, guess_max = 100000) |>
   select(bbref_id, season, mp, age_bin, resid_bpm, tier, honors_star)
-labels <- read_csv(file.path(ROOT, "data", "contract_labels.csv"), show_col_types = FALSE, guess_max = 100000) |>
-  select(bbref_id, season, cy_strict, cy_broad, nc_strict, confidence)
-stats <- read_csv(file.path(ROOT, "data", "bbref_player_seasons.csv"), show_col_types = FALSE, guess_max = 100000) |>
+labels <- read_csv(file.path(D, "contract_labels.csv"), show_col_types = FALSE, guess_max = 100000) |>
+  select(bbref_id, season, cy_strict, cy_broad, nc_strict, confidence, rookie_deal, cut_offseason, terminated)
+stats <- read_csv(file.path(D, "bbref_player_seasons.csv"), show_col_types = FALSE, guess_max = 100000) |>
   select(bbref_id, season, games, ts_pct, usg_pct, ws_per_48, per)
 panel <- panel |>
   left_join(labels, by = c("bbref_id", "season")) |>
   left_join(stats, by = c("bbref_id", "season")) |>
-  mutate(across(c(cy_strict, cy_broad, nc_strict), \(x) coalesce(x, FALSE)),
+  mutate(across(c(cy_strict, cy_broad, nc_strict, rookie_deal, cut_offseason, terminated), \(x) coalesce(x, FALSE)),
          honors_tier = if_else(honors_star, "star", "non_star"))
 
 # ---- estimators -------------------------------------------------------------
@@ -61,8 +68,11 @@ diff_boot <- function(df) {
   draws <- rmultinom(N_BOOT, G, rep(1 / G, G))  # G x N_BOOT player counts
   boot <- colSums(draws * s_cy) / colSums(draws * w_cy) - colSums(draws * s_nc) / colSums(draws * w_nc)
   boot <- boot[is.finite(boot)]
+  # The 99% columns come from the same draws: 1 - 0.05/5 is the Bonferroni
+  # level for the five tier groups read at once.
   tibble(diff = wmean(y[f], w[f]) - wmean(y[!f], w[!f]),
          ci_lo = unname(quantile(boot, 0.025)), ci_hi = unname(quantile(boot, 0.975)),
+         ci_lo_99 = unname(quantile(boot, 0.005)), ci_hi_99 = unname(quantile(boot, 0.995)),
          n_cy = sum(f), n_nc = sum(!f), players = G,
          mean_cy = wmean(y[f], w[f]), mean_nc = wmean(y[!f], w[!f]))
 }
@@ -113,7 +123,7 @@ prim <- map(cells(analysis_sample(panel, "cy_strict"), "tier", TIERS), \(c) {
   if (is.null(r)) return(NULL)
   bind_cols(tibble(spec = "strict", era = c$era, tier = c$tier), r, fe(c$df), placebo(c$df))
 }) |> list_rbind()
-write_csv(prim, file.path(ROOT, "output", "effect_primary_r.csv"), na = "")
+write_csv(prim, file.path(ROOT, "output", paste0("effect_primary", suffix)), na = "")
 
 # ---- sensitivity --------------------------------------------------------------
 
@@ -132,7 +142,11 @@ sens <- map(specs, \(sp) {
     bind_cols(tibble(spec = sp$name, era = c$era, tier = c$tier), r, fe(c$df))
   }) |> list_rbind()
 }) |> list_rbind()
-write_csv(sens, file.path(ROOT, "output", "effect_sensitivity_r.csv"), na = "")
+write_csv(sens, file.path(ROOT, "output", paste0("effect_sensitivity", suffix)), na = "")
+if (TAG != "main") {
+  cat(sprintf("R effects (%s): %d primary cells, %d sensitivity cells\n", TAG, nrow(prim), nrow(sens)))
+  quit(status = 0)
+}
 
 # ---- secondary outcomes -------------------------------------------------------
 
@@ -177,6 +191,50 @@ post <- pmap(ERAS, \(era, lo, hi) {
   }) |> list_rbind()
 }) |> list_rbind()
 write_csv(post, file.path(ROOT, "output", "effect_post_r.csv"), na = "")
+
+# ---- checks added after the November 28, 2026 review ----------------------
+# Not pre-specified. Their own random stream, so the results above keep
+# their draws: veteran contracts only (rookie-scale seasons dropped from both
+# groups), the comparison group widened to seasons whose deal still covered
+# t+1 but ended in an offseason cut, and the role-minus-star contrast from
+# one joint player bootstrap.
+set.seed(20260930)
+vet <- analysis_sample(panel, "cy_strict", quote(!rookie_deal))
+cuts <- analysis_sample(panel |> mutate(nc_strict = nc_strict | (cut_offseason & !terminated & !cy_strict)),
+                        "cy_strict")
+posthoc <- imap(list(veteran_only = vet, comparison_adds_cuts = cuts), \(s, name) {
+  map(cells(s, "tier", TIERS), \(c) {
+    r <- diff_boot(c$df)
+    if (is.null(r)) return(NULL)
+    bind_cols(tibble(spec = name, era = c$era, tier = c$tier), r, fe(c$df))
+  }) |> list_rbind()
+}) |> list_rbind()
+write_csv(posthoc, file.path(ROOT, "output", "effect_posthoc_r.csv"), na = "")
+
+contrast_boot <- function(df, a, b) {
+  pid <- factor(df$bbref_id)
+  G <- nlevels(pid)
+  if (!all(c(a, b) %in% df$tier[df$cy]) || !all(c(a, b) %in% df$tier[!df$cy])) return(NULL)
+  agg <- function(v) as.numeric(tapply(v, pid, sum))
+  part <- function(t, g) {
+    k <- df$tier == t & df$cy == g
+    list(s = agg(df$resid * df$mp * k), w = agg(df$mp * k),
+         point = wmean(df$resid[k], df$mp[k]))
+  }
+  pa <- list(cy = part(a, TRUE), nc = part(a, FALSE)); pb <- list(cy = part(b, TRUE), nc = part(b, FALSE))
+  draws <- rmultinom(N_BOOT, G, rep(1 / G, G))
+  d <- function(p) colSums(draws * p$cy$s) / colSums(draws * p$cy$w) - colSums(draws * p$nc$s) / colSums(draws * p$nc$w)
+  boot <- d(pa) - d(pb)
+  boot <- boot[is.finite(boot)]
+  tibble(diff = (pa$cy$point - pa$nc$point) - (pb$cy$point - pb$nc$point),
+         ci_lo = unname(quantile(boot, 0.025)), ci_hi = unname(quantile(boot, 0.975)), players = G)
+}
+s <- analysis_sample(panel, "cy_strict")
+contrast <- pmap(ERAS, \(era, lo, hi) {
+  r <- contrast_boot(filter(s, season >= lo, season <= hi, tier %in% c("role", "star")), "role", "star")
+  if (is.null(r)) NULL else bind_cols(tibble(era = era, contrast = "role_minus_star"), r)
+}) |> list_rbind()
+write_csv(contrast, file.path(ROOT, "output", "effect_contrast_r.csv"), na = "")
 
 cat(sprintf("R effects: %d primary cells, %d sensitivity cells, %d secondary rows, %d post rows\n",
             nrow(prim), nrow(sens), nrow(sec), nrow(post)))

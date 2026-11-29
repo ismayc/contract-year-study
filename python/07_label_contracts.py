@@ -81,8 +81,11 @@ def usable_salaries(sal: pl.DataFrame) -> pl.DataFrame:
     # bottom decile (a plain mode picks up any common veteran figure).
     low = first.filter(pl.col("season").is_in(list(IMPUTED_SEASONS)) & pl.col("salary").is_not_null())
     low = low.filter(pl.col("salary") <= pl.col("salary").quantile(0.10).over("season"))
+    # A tie in the count goes to the larger salary, which marks both tied
+    # values unusable. Without this tie-break, 2001-02 (465,850 and 332,817,
+    # 25 rows each) was settled by hash order and changed between runs.
     floor = (low.group_by("season", "salary").len()
-             .sort("season", "len", descending=[False, True])
+             .sort("season", "len", "salary", descending=[False, True, True])
              .group_by("season", maintain_order=True).first()
              .select("season", pl.col("salary").alias("modal_min")))
     first = first.join(floor, on="season", how="left").with_columns(

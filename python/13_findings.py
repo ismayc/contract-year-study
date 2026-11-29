@@ -5,7 +5,8 @@ regions of README.md (<!-- gen:NAME --> ... <!-- /gen:NAME -->) and rewrites
 them from output/*.csv; prose outside the regions carries no numbers. Python
 outputs are the source (the R run is gated equal by 12_reconcile.py first).
 
-Regions: headline, results, sensitivity, secondary, post, labels, data, eras.
+Regions: headline, results, sensitivity, posthoc, secondary, post, labels,
+options, data, eras.
 
 Run:    python python/13_findings.py           rewrite the regions
         python python/13_findings.py --check   fail if README.md differs from
@@ -49,6 +50,19 @@ def fe(r: dict) -> str:
     return f"{f2(r['fe_coef'])} (SE {r['fe_se']:.2f})" if r.get("fe_coef") is not None else "n/a"
 
 
+def ci99(r: dict) -> str:
+    return f"{f2(r['ci_lo_99'])} to {f2(r['ci_hi_99'])}"
+
+
+def reading(r: dict) -> str:
+    """What a 95% interval supports, in words."""
+    if r["ci_lo"] > 0:
+        return "above zero"
+    if r["ci_hi"] < 0:
+        return "below zero"
+    return "not distinguishable from zero in this data"
+
+
 def pct(x: float) -> str:
     return f"{100 * x:.0f}%"
 
@@ -78,6 +92,10 @@ def build() -> dict[str, str]:
     sens = pl.read_csv(OUT / "effect_sensitivity_python.csv")
     fixed = pl.read_csv(OUT / "effect_primary_fixed1000_python.csv")
     sec = pl.read_csv(OUT / "effect_secondary_python.csv")
+    sec_r = pl.read_csv(OUT / "effect_secondary_r.csv")
+    ph = pl.read_csv(OUT / "effect_posthoc_python.csv").filter(pl.col("era") == HEADLINE_ERA)
+    con = row(pl.read_csv(OUT / "effect_contrast_python.csv"), era=HEADLINE_ERA, contrast="role_minus_star")
+    opt = pl.read_csv(OUT / "option_share.csv")
     post = pl.read_csv(OUT / "effect_post_python.csv")
     val = pl.read_csv(OUT / "label_validation.csv")
     src = pl.read_csv(OUT / "source_reconcile_by_season.csv")
@@ -87,20 +105,53 @@ def build() -> dict[str, str]:
     hstar = row(sens, spec="strict_honors_tier", era=HEADLINE_ERA, tier="star")
     g = {}
 
+    vrole, vstar = row(ph, spec="veteran_only", tier="role"), row(ph, spec="veteran_only", tier="star")
+    # The lead sentence follows the intervals: it names the role-player
+    # bump only as far as the primary and veteran-only intervals carry it.
+    if role["ci_lo"] > 0 and vrole["ci_lo"] <= 0:
+        lead = ("Role players do a little better in contract years in the primary comparison, but not "
+                "among veteran contracts; stars show no boost.")
+    elif role["ci_lo"] > 0:
+        lead = "Role players do a little better in contract years; stars show no boost."
+    else:
+        lead = "No tier shows a contract-year boost that this data can tell apart from zero."
     g["headline"] = (
-        f"\n**Role players do a little better in contract years; stars do not.** Over "
+        f"\n**{lead}** Over "
         f"{era_label(HEADLINE_ERA)}, role players beat their expected Box Plus/Minus by "
         f"{f2(role['diff'])} points per 100 possessions more in a contract year than in a guaranteed "
         f"non-contract year (95% interval {f2(role['ci_lo'])} to {f2(role['ci_hi'])}; within-player "
-        f"estimate {fe(role)}). Stars show no contract-year boost: {ci(star)}, within-player {fe(star)}. "
+        f"estimate {fe(role)}). "
+        + ("Most of that gap comes from comparing veterans with young players on rookie-scale deals: with"
+           if role["ci_lo"] > 0 and vrole["ci_lo"] <= 0 else "With")
+        + f" rookie-scale seasons left out of both groups (a check added after review), the role-player "
+        f"difference is {ci(vrole)}, {reading(vrole)}. Stars: {ci(star)}, {reading(star)}, within-player "
+        f"{fe(star)}; among veteran contracts {ci(vstar)}, {reading(vstar)}. Role players minus stars, from one bootstrap that resamples players: {ci(con)}. "
         f"Defining stars by All-NBA or All-Star honors instead gives {ci(hstar)}.\n")
 
-    lines = ["", "| Tier | Contract-year seasons | Comparison seasons | Difference (95% interval) | Within-player estimate | Placebo spread |",
-             "|---|---|---|---|---|---|"]
+    lines = ["", "| Tier | Contract-year seasons | Comparison seasons | Difference (95% interval) "
+                 "| 99% interval (five tiers) | Within-player estimate | Placebo mean | Placebo spread |",
+             "|---|---|---|---|---|---|---|---|"]
     for t in TIER_ORDER:
         r = row(H, tier=t)
-        lines.append(f"| {TIER_NAME[t]} | {r['n_cy']:,} | {r['n_nc']:,} | {ci(r)} | {fe(r)} | {r['placebo_sd']:.2f} |")
+        lines.append(f"| {TIER_NAME[t]} | {r['n_cy']:,} | {r['n_nc']:,} | {ci(r)} | {ci99(r)} | {fe(r)} | "
+                     f"{f2(r['placebo_mean'])} | {r['placebo_sd']:.2f} |")
     g["results"] = "\n".join(lines) + "\n"
+
+    tiers = [row(H, tier=t) for t in ("star", "starter", "role", "fringe")]
+    higher = [TIER_NAME[r["tier"]].lower() for r in tiers if r["fe_coef"] > r["diff"]]
+    allr = row(H, tier="all")
+    fe_all = ("positive" if allr["fe_coef"] - 1.96 * allr["fe_se"] > 0 else
+              "negative" if allr["fe_coef"] + 1.96 * allr["fe_se"] < 0 else "not distinguishable from zero")
+    comp = [TIER_NAME[r["tier"]].lower() for r in tiers
+            if (r["ci_lo"] > 0 or r["ci_hi"] < 0) and abs(r["diff"] - r["placebo_mean"]) < abs(r["diff"]) / 2]
+    g["estimators"] = (
+        f"\nThe within-player estimate is higher than the cross-player difference for "
+        f"{', '.join(higher[:-1]) + ', and ' + higher[-1] if len(higher) > 2 else ' and '.join(higher)}. "
+        f"For all tiers together it is {f2(allr['fe_coef'])} (SE {allr['fe_se']:.2f}), {fe_all}, while the "
+        f"cross-player difference is {reading(allr)}."
+        + (f" Among tiers whose cross-player interval excludes zero, the result for {' and '.join(comp)} "
+           f"sits closer to its placebo mean than to zero, so it mostly reflects who is in each group, "
+           f"not the contract year." if comp else "") + "\n")
 
     lines = ["", "| Specification | Role players | Stars |", "|---|---|---|"]
     lines.append(f"| Primary (strict definition, fitted expectation) | {ci(role)} | {ci(star)} |")
@@ -113,6 +164,24 @@ def build() -> dict[str, str]:
                  f"{ci(row(fh, tier='star'))} |")
     lines.append(f"| Stars defined by honors (All-NBA or All-Star in the prior two seasons) | n/a | {ci(hstar)} |")
     g["sensitivity"] = "\n".join(lines) + "\n"
+
+    lines = ["", "| Check (added after review) | Role players | Stars | All tiers | Role players, within-player |",
+             "|---|---|---|---|---|"]
+    for spec, label in (("veteran_only", "Veteran contracts only (rookie-scale seasons left out of both groups)"),
+                        ("comparison_adds_cuts", "Comparison group adds seasons whose deal still ran but "
+                                                 "ended in an offseason cut")):
+        rr = {t: row(ph, spec=spec, tier=t) for t in ("role", "star", "all")}
+        lines.append(f"| {label} | {ci(rr['role'])} | {ci(rr['star'])} | {ci(rr['all'])} | {fe(rr['role'])} |")
+    vrole_ok = vrole["ci_lo"] > 0 or vrole["fe_coef"] - 1.96 * vrole["fe_se"] > 0
+    up = all(row(ph, spec="comparison_adds_cuts", tier=t)["diff"] > row(H, tier=t)["diff"] for t in TIER_ORDER)
+    lines += ["",
+              ("Among veteran contracts the role-player difference stays above zero in at least one estimator."
+               if vrole_ok else
+               "Among veteran contracts the role-player difference is not distinguishable from zero in either "
+               "estimator, so the bump depends on the comparison with rookie-scale seasons.")
+              + (" Adding the offseason cuts to the comparison group raises the difference in every tier, so "
+                 "leaving them out works against a contract-year boost, not for one." if up else "")]
+    g["posthoc"] = "\n".join(lines) + "\n"
 
     s = sec.filter(pl.col("era") == HEADLINE_ERA)
     sig = s.filter(pl.col("p_holm") < 0.05).sort("p_holm")
@@ -128,9 +197,11 @@ def build() -> dict[str, str]:
         unit = {"games": " games", "mpg": " minutes per game", "usg_pct": " usage points", "per": " PER"}[outcome]
         return f"{f2(x)}{unit}"
 
+    s_r = sec_r.filter(pl.col("era") == HEADLINE_ERA)
     listed = "; ".join(f"{TIER_NAME[r['tier']].lower()}, {outcome_name[r['outcome']]} "
                        f"({amount(r['outcome'], r['diff'])} against the age-adjusted change, "
-                       f"corrected p {pfmt(r['p_holm'])})"
+                       f"corrected p {pfmt(r['p_holm'])}; "
+                       f"{pfmt(row(s_r, outcome=r['outcome'], tier=r['tier'])['p_holm'])} in the R run)"
                        for r in sig.iter_rows(named=True))
     g["secondary"] = (
         f"\nAcross {s['outcome'].n_unique()} secondary outcomes and {s['tier'].n_unique()} tier groups "
@@ -147,14 +218,22 @@ def build() -> dict[str, str]:
         f"role players who had been in a guaranteed non-contract year.\n")
 
     pb, rb, nbf, nbc = precision_recall(val, "bender_2017_18", "2013-2026")
-    pg1, rg1, _, _ = precision_recall(val, "gold_verified_or_single", "2013-2026")
-    pg0, rg0, _, _ = precision_recall(val, "gold_verified_or_single", "2000-2012")
+    pg1, rg1, ng1f, ng1c = precision_recall(val, "gold_verified_or_single", "2013-2026")
+    pg0, rg0, ng0f, ng0c = precision_recall(val, "gold_verified_or_single", "2000-2012")
     g["labels"] = (
-        "\n| Reference | Seasons labeled contract year that truly were | True contract years caught |\n"
-        "|---|---|---|\n"
-        f"| Patricia Bender's 2017-18 contracts snapshot | {pct(pb)} | {pct(rb)} |\n"
-        f"| Gold set, 2012-13 to 2025-26 | {pct(pg1)} | {pct(rg1)} |\n"
-        f"| Gold set, 1999-00 to 2011-12 | {pct(pg0)} | {pct(rg0)} |\n")
+        "\n| Reference | Seasons labeled contract year that truly were | True contract years caught "
+        "| Reference contract years | Reference continuing seasons |\n"
+        "|---|---|---|---|---|\n"
+        f"| Patricia Bender's 2017-18 contracts snapshot | {pct(pb)} | {pct(rb)} | {nbf} | {nbc} |\n"
+        f"| Gold set, 2012-13 to 2025-26 | {pct(pg1)} | {pct(rg1)} | {ng1f} | {ng1c} |\n"
+        f"| Gold set, 1999-00 to 2011-12 | {pct(pg0)} | {pct(rg0)} | {ng0f} | {ng0c} |\n")
+
+    oc, on = row(opt, group="contract_year"), row(opt, group="comparison")
+    g["options"] = (
+        f"\nIn 2017-18, the one season Patricia Bender's snapshot covers, {oc['n_option']} of "
+        f"{oc['n_matched']} contract-year seasons ({pct(oc['share_option'])}) and {on['n_option']} of "
+        f"{on['n_matched']} comparison seasons ({pct(on['share_option'])}) that match a listed contract "
+        f"sit on a contract carrying an option of some kind.\n")
 
     matched = int(src["matched"].sum())
     rows_ = int(src["bbref_rows"].sum())
@@ -171,7 +250,27 @@ def build() -> dict[str, str]:
         f"\nFor {era_label('1989-1999')} the all-tier difference is {ci(e89)}. For "
         f"{era_label('1977-1988')} only {e77['n_nc']} seasons qualify as guaranteed non-contract years, "
         f"too few for any conclusion. Neither era's labels could be validated against independent records.\n")
+    rec = load_reconcile()
+    g["reconcile"] = (
+        f"\nPoint estimates, counts, and within-player estimates must match within {sci(rec.TOL_MODEL)} "
+        f"(most within {sci(rec.TOL)}). The bootstrap and placebo use each language's own random numbers, "
+        f"so they are reconciled by tolerance, not draw for draw: interval endpoints within "
+        f"{100 * rec.BOOT_FRAC:.0f}% of the interval's width, placebo spreads within "
+        f"{100 * rec.PLACEBO_REL:.0f}% of each other.\n")
     return g
+
+
+def sci(x: float) -> str:
+    return f"{x:.0e}".replace("e-0", "e-")
+
+
+def load_reconcile():
+    """The gate's tolerances, read from python/12_reconcile.py itself."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("reconcile", ROOT / "python" / "12_reconcile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def render(text: str, gen: dict[str, str]) -> str:

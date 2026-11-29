@@ -109,6 +109,26 @@ def gold_ref(min_verification: set[str]) -> pl.DataFrame:
     return pl.DataFrame(rows, schema={"bbref_id": pl.String, "season": pl.Int64, "truth": pl.String}).unique()
 
 
+def option_share(lab: pl.DataFrame, players: pl.DataFrame, idx: pl.DataFrame) -> pl.DataFrame:
+    """How many 2017-18 analysis seasons sit on a contract that carries an
+    option, by group. Options cannot be seen in the other seasons, so the
+    strict definition does not exclude them (a departure from the plan);
+    Bender's snapshot is the one place their share can be measured."""
+    b = pl.read_csv(ROOT / "data" / "bender_2017_18.csv", infer_schema_length=None).filter(
+        pl.col("fa_year").is_not_null() & ~pl.col("nbadl"))
+    b = b.select(pl.col("name").map_elements(norm, return_dtype=pl.String).alias("key"), pl.lit(2018).alias("season"),
+                 (pl.col("option").fill_null("") != "").alias("has_option"))
+    b = b.join(idx, on=["season", "key"], how="inner").group_by("bbref_id", "season").agg(pl.col("has_option").any())
+    a = lab.join(players.select("bbref_id", "season", "mp"), on=["bbref_id", "season"], how="inner").filter(
+        (pl.col("season") == 2018) & (pl.col("mp") >= 250) & (pl.col("cy_strict") | pl.col("nc_strict")))
+    a = a.with_columns(pl.when(pl.col("cy_strict")).then(pl.lit("contract_year")).otherwise(pl.lit("comparison"))
+                       .alias("group"))
+    m = a.join(b, on=["bbref_id", "season"], how="left")
+    return (m.group_by("group").agg(pl.len().alias("n_seasons"), pl.col("has_option").is_not_null().sum().alias("n_matched"),
+                                    pl.col("has_option").fill_null(False).sum().alias("n_option"))
+            .with_columns((pl.col("n_option") / pl.col("n_matched")).alias("share_option")).sort("group"))
+
+
 def main() -> None:
     # Wikipedia scores only the labeler that never read it (bbref-only);
     # Bender and the gold set score both labelers.
@@ -126,6 +146,7 @@ def main() -> None:
         parts += [g.with_columns(pl.lit(tag).alias("labeler")) for g in got if g.height]
     out = pl.concat(parts).select("labeler", pl.exclude("labeler"))
     out.write_csv(ROOT / "output" / "label_validation.csv")
+    option_share(both, players, idx).write_csv(ROOT / "output" / "option_share.csv")
     with pl.Config(tbl_rows=60, float_precision=3):
         print(out)
 

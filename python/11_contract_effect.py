@@ -67,7 +67,10 @@ def diff_boot(df: pl.DataFrame, flag: str, rng: np.random.Generator) -> dict:
     with np.errstate(invalid="ignore", divide="ignore"):
         boot = draws @ s_cy / (draws @ w_cy) - draws @ s_nc / (draws @ w_nc)
     boot = boot[np.isfinite(boot)]
+    # The 99% columns come from the same draws: 1 - 0.05/5 is the Bonferroni
+    # level for the five tier groups read at once.
     return {"diff": est, "ci_lo": float(np.quantile(boot, 0.025)), "ci_hi": float(np.quantile(boot, 0.975)),
+            "ci_lo_99": float(np.quantile(boot, 0.005)), "ci_hi_99": float(np.quantile(boot, 0.995)),
             "n_cy": int(f.sum()), "n_nc": int((~f).sum()), "players": len(players),
             "mean_cy": wmean(y[f], w[f]), "mean_nc": wmean(y[~f], w[~f])}
 
@@ -162,6 +165,9 @@ def main() -> None:
     if tag == "main":
         secondary(panel, rng, out)
         post(panel, out)
+        # Checks added after the November 28, 2026 review, on their own
+        # random stream so the pre-specified results above keep their draws.
+        posthoc(panel, np.random.default_rng(SEED + 1), out)
     with pl.Config(tbl_rows=40, tbl_cols=14, float_precision=3):
         print(prim.select("era", "tier", "n_cy", "n_nc", "diff", "ci_lo", "ci_hi", "fe_coef", "fe_se",
                           "placebo_sd"))
@@ -195,6 +201,64 @@ def secondary(panel: pl.DataFrame, rng: np.random.Generator, out: Path) -> None:
     sec = sec.with_columns((pl.col("p_boot_normal") * (pl.col("m") - pl.col("rank") + 1)).clip(upper_bound=1.0).alias("p_step"))
     sec = sec.with_columns(pl.col("p_step").cum_max().over("era", "tier").alias("p_holm")).drop("p_step")
     sec.write_csv(out / "effect_secondary_python.csv")
+
+
+def posthoc(panel: pl.DataFrame, rng: np.random.Generator, out: Path) -> None:
+    """Review checks, not pre-specified (docs/design.md, review notes):
+      veteran_only            rookie-scale seasons dropped from both groups,
+                              so young rookie-deal seasons cannot drive the
+                              comparison
+      comparison_adds_cuts    seasons whose deal still covered t+1 but which
+                              ended in an offseason cut join the comparison
+                              group (status at the start of season t)
+    and the role-minus-star contrast with one joint player bootstrap."""
+    p = panel.with_columns(
+        (pl.col("nc_strict").fill_null(False)
+         | (pl.col("cut_offseason").fill_null(False) & ~pl.col("terminated").fill_null(False)
+            & ~pl.col("cy_strict").fill_null(False))).alias("nc_plus_cuts"))
+    rows = []
+    vet = analysis_sample(p, "cy_strict", ~pl.col("rookie_deal").fill_null(False))
+    cut = analysis_sample(p.with_columns(pl.col("nc_plus_cuts").alias("nc_strict")), "cy_strict")
+    for name, s in (("veteran_only", vet), ("comparison_adds_cuts", cut)):
+        for era, tier, t in cells(s, "cy", "tier"):
+            r = diff_boot(t, "cy", rng)
+            if r:
+                rows.append({"spec": name, "era": era, "tier": tier, **r, **fe(t, "cy")})
+    pl.DataFrame(rows).write_csv(out / "effect_posthoc_python.csv")
+
+    rows = []
+    s = analysis_sample(panel, "cy_strict")
+    for era, lo, hi in ERAS:
+        e = s.filter(pl.col("season").is_between(lo, hi) & pl.col("tier").is_in(["role", "star"]))
+        r = contrast_boot(e, "role", "star", rng)
+        if r:
+            rows.append({"era": era, "contrast": "role_minus_star", **r})
+    pl.DataFrame(rows).write_csv(out / "effect_contrast_python.csv")
+
+
+def contrast_boot(df: pl.DataFrame, a: str, b: str, rng: np.random.Generator) -> dict:
+    """(tier a diff) minus (tier b diff), resampling players once for both."""
+    y, w, f = df["resid"].to_numpy(), df["mp"].to_numpy(), df["cy"].to_numpy()
+    tier = df["tier"].to_numpy()
+    players, inv = np.unique(df["bbref_id"].to_numpy(), return_inverse=True)
+    sums = {}
+    for t in (a, b):
+        for g, m in (("cy", f), ("nc", ~f)):
+            k = (tier == t) & m
+            if k.sum() == 0:
+                return {}
+            sums[t, g] = (np.bincount(inv, weights=y * w * k, minlength=len(players)),
+                          np.bincount(inv, weights=w * k, minlength=len(players)))
+    point = {t: wmean(y[(tier == t) & f], w[(tier == t) & f]) - wmean(y[(tier == t) & ~f], w[(tier == t) & ~f])
+             for t in (a, b)}
+    draws = rng.multinomial(len(players), np.full(len(players), 1 / len(players)), size=N_BOOT)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        d = {t: draws @ sums[t, "cy"][0] / (draws @ sums[t, "cy"][1]) - draws @ sums[t, "nc"][0] / (draws @ sums[t, "nc"][1])
+             for t in (a, b)}
+    boot = d[a] - d[b]
+    boot = boot[np.isfinite(boot)]
+    return {"diff": point[a] - point[b], "ci_lo": float(np.quantile(boot, 0.025)),
+            "ci_hi": float(np.quantile(boot, 0.975)), "players": len(players)}
 
 
 def post(panel: pl.DataFrame, out: Path) -> None:

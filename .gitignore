@@ -22,6 +22,8 @@ data/panel_fixed1000.csv
 data/bender_2017_18.csv
 data/wiki_signings.csv
 data/manual/gold/
+# The R chain's own parsed tables, labels, and panels (R/02 to R/10).
+data/r/
 
 __pycache__/
 .pytest_cache/
